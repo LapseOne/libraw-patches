@@ -26,6 +26,8 @@ The source trees in the project are byte-identical to the official 0.22.2 packag
 | `0004-pana6-tail-tolerance.patch` | Tail tolerance for pana6 files without a `data_size` tag (e.g. DC-GH5M2) so trailing appendages do not break the size check. | `src/utils/open.cpp` |
 | `0005-kodak-dc120-model.patch` | Truncate the Kodak DC120 model string so lookup keys match. | `src/metadata/identify.cpp` |
 | `0006-ahd-cbrt-shared-table.patch` | Shared cbrt lookup table for AHD interpolation, pinning the table bits so MSVC and clang builds produce bit-identical output. | `src/demosaic/ahd_demosaic.cpp`, `src/demosaic/ahd_cbrt_shared.h` |
+| `0007-nikon-e5700-wb.patch` | Nikon E5000/E5700 (makernote length 1280): set `cam_mul` to 0 instead of 1. | `src/metadata/nikon.cpp` |
+| `0008-thread-safe-statics.patch` | Replace three mutable function-local statics with thread-safe equivalents. | `src/decoders/decoders_dcraw.cpp`, `src/demosaic/misc_demosaic.cpp`, `src/metadata/normalize_model.cpp` |
 
 ## How to apply
 
