@@ -1,0 +1,22 @@
+Modification of LibRaw by LapseOne (https://github.com/LapseOne/libraw-patches),
+licensed under LGPL-2.1 or CDDL-1.0, the same as LibRaw.
+
+Panasonic C6 files without a data_size tag (e.g. DC-GH5M2): accept trailing bytes after the image data; only a truncated file is an error.
+
+diff --git a/src/utils/open.cpp b/src/utils/open.cpp
+index 5502f72..be7e827 100644
+--- a/src/utils/open.cpp
++++ b/src/utils/open.cpp
+@@ -727,10 +727,10 @@ int LibRaw::open_datastream(LibRaw_abstract_datastream *stream)
+ 			  if (!ds)
+ 				  ds = libraw_internal_data.internal_data.input->size() - libraw_internal_data.unpacker_data.data_offset;
+ 			  if ((imgdata.sizes.raw_width % 11) == 0 &&
+-				  (INT64(imgdata.sizes.raw_height) * rowbytes11 == ds))
++				  (INT64(imgdata.sizes.raw_height) * rowbytes11 <= ds))
+ 				  load_raw = &LibRaw::panasonicC6_load_raw;
+ 			  else if ((imgdata.sizes.raw_width % 14) == 0 &&
+-				  (INT64(imgdata.sizes.raw_height) * rowbytes14 == ds))
++				  (INT64(imgdata.sizes.raw_height) * rowbytes14 <= ds))
+ 				  load_raw = &LibRaw::panasonicC6_load_raw;
+ 			  else
+ 				  imgdata.idata.raw_count = 0; // incorrect size

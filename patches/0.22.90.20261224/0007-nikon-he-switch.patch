@@ -1,0 +1,129 @@
+Modification of LibRaw by LapseOne (https://github.com/LapseOne/libraw-patches),
+licensed under LGPL-2.1 or CDDL-1.0, the same as LibRaw.
+
+Nikon HE/HE*: compile-time switch LIBRAW_NO_NIKON_HE that leaves the decoder out, has_nikon_he() to query it, and an optional caller-supplied parallel runner. The decoding code itself is unchanged.
+
+diff --git a/libraw/libraw.h b/libraw/libraw.h
+index 008af1d..8d522a9 100644
+--- a/libraw/libraw.h
++++ b/libraw/libraw.h
+@@ -426,6 +426,14 @@ protected:
+   int nikonhe_decode_loop1_body(int i, int num_tiles, int tile_height, const void *tile_array, void *dec_ptr);
+   int nikonhe_decode_loop2_body(int i, int num_tiles, int tile_height, void *dec_ptr);
+   int nikonhe_decode_loop3_body(int i, int num_tiles, int tile_height, void *dec_ptr);
++  static void nikonhe_task(void *job, int i);
++  int nikonhe_run(int loop, int num_tiles, int tile_height, const void *tile_array, void *dec_ptr);
++public:
++  static bool has_nikon_he();
++  typedef void (*nikonhe_task_t)(void *arg, int i);
++  typedef void (*nikonhe_runner_t)(int count, nikonhe_task_t task, void *arg, size_t task_bytes, size_t pixels);
++  static void set_nikonhe_runner(nikonhe_runner_t run);
++protected:
+ 
+   int FCF(int row, int col)
+   {
+diff --git a/src/decoders/nikonhe.cpp b/src/decoders/nikonhe.cpp
+index 2a367aa..a174132 100644
+--- a/src/decoders/nikonhe.cpp
++++ b/src/decoders/nikonhe.cpp
+@@ -22,6 +22,20 @@ it under the terms of the one of two licenses as you choose:
+ #define NOMINMAX
+ #endif
+ #include "../../internal/libraw_cxx_defs.h"
++#ifdef LIBRAW_NO_NIKON_HE
++bool LibRaw::has_nikon_he() { return false; }
++void LibRaw::set_nikonhe_runner(nikonhe_runner_t) {}
++int LibRaw::nikonhe_decode_loop1_body(int, int, int, const void *, void *) { return -1; }
++int LibRaw::nikonhe_decode_loop1(int, int, const void *, void *) { return -1; }
++int LibRaw::nikonhe_decode_loop2_body(int, int, int, void *) { return -1; }
++int LibRaw::nikonhe_decode_loop2(int, int, void *) { return -1; }
++int LibRaw::nikonhe_decode_loop3_body(int, int, int, void *) { return -1; }
++int LibRaw::nikonhe_decode_loop3(int, int, void *) { return -1; }
++int LibRaw::nikonhe_decode_loop(void *) { return -1; }
++void LibRaw::nikonhe_task(void *, int) {}
++int LibRaw::nikonhe_run(int, int, int, const void *, void *) { return -1; }
++void LibRaw::nikon_he_load_raw() { throw LIBRAW_EXCEPTION_UNSUPPORTED_FORMAT; }
++#else
+ #include <algorithm>
+ #include <cassert>
+ #include <cstddef>
+@@ -2794,6 +2808,47 @@ err_code_t calc_tile_data_offsets(
+     return NIKONHE_SUCCESS;
+ }
+ 
++bool LibRaw::has_nikon_he() { return true; }
++static LibRaw::nikonhe_runner_t nikonhe_runner = NULL;
++void LibRaw::set_nikonhe_runner(nikonhe_runner_t run) { nikonhe_runner = run; }
++struct nikonhe_job
++{
++  LibRaw *self;
++  int loop, num_tiles, tile_height;
++  const void *tile_array;
++  void *dec_ptr;
++  std::vector<int> rv;
++};
++void LibRaw::nikonhe_task(void *arg, int i)
++{
++  nikonhe_job *j = (nikonhe_job *)arg;
++  j->rv[i] = j->loop == 1   ? j->self->nikonhe_decode_loop1_body(i, j->num_tiles, j->tile_height, j->tile_array, j->dec_ptr)
++             : j->loop == 2 ? j->self->nikonhe_decode_loop2_body(i, j->num_tiles, j->tile_height, j->dec_ptr)
++                            : j->self->nikonhe_decode_loop3_body(i, j->num_tiles, j->tile_height, j->dec_ptr);
++}
++int LibRaw::nikonhe_run(int loop, int num_tiles, int tile_height, const void *tile_array, void *dec_ptr)
++{
++  nikonhe_job j;
++  j.self = this; j.loop = loop; j.num_tiles = num_tiles; j.tile_height = tile_height;
++  j.tile_array = tile_array; j.dec_ptr = dec_ptr;
++  j.rv.assign(num_tiles > 0 ? num_tiles : 0, 0);
++  size_t task_bytes = 0;
++  if (loop == 1)
++  {
++    const nikonhe_image *img = &((nikonhe_decoder *)dec_ptr)->img;
++    unsigned stride = img->line_stride;
++    for (int i = 0; i < img->n_comp; i++)
++      if (stride < unsigned(img->semi_comp_chunks[i] * 8))
++        stride = img->semi_comp_chunks[i] * 8;
++    task_bytes = size_t(((stride >> 7) + 31) >> 5 << 12) * 29 + 0xA20 * sizeof(precinct_data_t);
++  }
++  nikonhe_runner(num_tiles, &LibRaw::nikonhe_task, &j, task_bytes, size_t(imgdata.sizes.raw_width) * imgdata.sizes.raw_height);
++  for (int i = 0; i < num_tiles; ++i)
++    if (j.rv[i])
++      return j.rv[i];
++  return 0;
++}
++
+ int LibRaw::nikonhe_decode_loop1_body(int i, int num_tiles, int tile_height, const void *tile_array, void *dec_ptr)
+ {
+   nikonhe_decoder *dec = (nikonhe_decoder *)dec_ptr;
+@@ -2811,6 +2866,8 @@ int LibRaw::nikonhe_decode_loop1_body(int i, int num_tiles, int tile_height, con
+ 
+ int LibRaw::nikonhe_decode_loop1(int num_tiles, int tile_height, const void *tile_array,void *dec_ptr)
+ {
++  if (nikonhe_runner)
++    return nikonhe_run(1, num_tiles, tile_height, tile_array, dec_ptr);
+ #ifdef LIBRAW_USE_OPENMP
+   int errcount = 0;
+ #pragma omp parallel for
+@@ -2858,6 +2915,8 @@ int LibRaw::nikonhe_decode_loop2_body(int i, int num_tiles, int tile_height, voi
+ 
+ int LibRaw::nikonhe_decode_loop2(int num_tiles, int tile_height, void *dec_ptr)
+ {
++  if (nikonhe_runner)
++    return nikonhe_run(2, num_tiles, tile_height, NULL, dec_ptr);
+ #ifdef LIBRAW_USE_OPENMP
+ #pragma omp parallel for
+ #endif
+@@ -2892,6 +2951,8 @@ int LibRaw::nikonhe_decode_loop3_body(int i, int num_tiles, int tile_height, voi
+ 
+ int LibRaw::nikonhe_decode_loop3(int num_tiles, int tile_height,  void *dec_ptr)
+ {
++  if (nikonhe_runner)
++    return nikonhe_run(3, num_tiles, tile_height, NULL, dec_ptr);
+ #ifdef LIBRAW_USE_OPENMP
+   int errcount = 0;
+ #pragma omp parallel for
+@@ -3037,3 +3098,4 @@ void LibRaw::nikon_he_load_raw()
+ 	if(rv)
+       throw LIBRAW_EXCEPTION_DECODE_RAW;
+ }
++#endif

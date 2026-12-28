@@ -1,0 +1,417 @@
+Modification of LibRaw by LapseOne (https://github.com/LapseOne/libraw-patches),
+licensed under LGPL-2.1 or CDDL-1.0, the same as LibRaw.
+
+Phase One: optional callbacks that hand curve, flat-field and defect corrections to the caller; behaviour is unchanged when no callback is set. Also marks the version string and ABI number of this modified build.
+
+diff --git a/libraw/libraw.h b/libraw/libraw.h
+index c614b25..008af1d 100644
+--- a/libraw/libraw.h
++++ b/libraw/libraw.h
+@@ -185,10 +185,34 @@ extern "C"
+ 
+ #ifdef __cplusplus
+ 
++class LibRaw;
++struct PhaseOneGpuFlatField {
++  int nc = 0;
++  unsigned origin_x = 0, origin_y = 0;
++  unsigned field_width = 0, field_height = 0;
++  unsigned tile_w = 0, tile_h = 0;
++  unsigned wide = 0, high = 0;
++  const float *values = nullptr;
++};
++struct PhaseOneGpuDefect {
++  unsigned col = 0, row = 0, kind = 0;
++};
++struct PhaseOneGpuHooks {
++  void *ctx = nullptr;
++  bool (*apply_curve)(void *ctx, const LibRaw &rp,
++                      unsigned row_start, unsigned row_end,
++                      unsigned col_start, unsigned col_end) = nullptr;
++  bool (*flat_field)(void *ctx, const LibRaw &rp,
++                     const PhaseOneGpuFlatField &field) = nullptr;
++  bool (*fix_defects)(void *ctx, const LibRaw &rp,
++                      const PhaseOneGpuDefect *list, unsigned count) = nullptr;
++};
++
+ class DllDef LibRaw
+ {
+ public:
+   libraw_data_t imgdata;
++  PhaseOneGpuHooks phase_one_gpu_hooks;
+ 
+   LibRaw(unsigned int flags = LIBRAW_OPTIONS_NONE, unsigned caller_abi = LIBRAW_ABI_VERSION);
+   libraw_output_params_t *output_params_ptr() { return &imgdata.params; }
+@@ -342,7 +366,9 @@ public:
+   /* Returns libraw error code */
+ 
+   int phase_one_subtract_black(ushort *src, ushort *dest);
+-  int phase_one_correct();
++  int phase_one_correct(bool gpu_mode = false);
++  int phase_one_flat_field_gpu(int is_float, int nc);
++  int phase_one_load_black_gpu();
+ 
+   int set_rawspeed_camerafile(char *filename);
+   virtual void setCancelFlag();
+diff --git a/libraw/libraw_version.h b/libraw/libraw_version.h
+index e9ac973..515c1f6 100644
+--- a/libraw/libraw_version.h
++++ b/libraw/libraw_version.h
+@@ -23,13 +23,13 @@ it under the terms of the one of two licenses as you choose:
+ #define LIBRAW_MAJOR_VERSION 0
+ #define LIBRAW_MINOR_VERSION 23
+ #define LIBRAW_PATCH_VERSION 0
+-#define LIBRAW_VERSION_TAIL Snapshot202611
++#define LIBRAW_VERSION_TAIL Snapshot202611-a8f6488f-p01d449
+ 
+ #define LIBRAW_SHLIB_CURRENT 27
+ #define LIBRAW_SHLIB_REVISION 0
+ #define LIBRAW_SHLIB_AGE 0
+ 
+-#define LIBRAW_ABI_VERSION 0x23000001
++#define LIBRAW_ABI_VERSION 0x501d4493
+ 
+ #define _LIBRAW_VERSION_MAKE(a, b, c, d) #a "." #b "." #c "-" #d
+ #define LIBRAW_VERSION_MAKE(a, b, c, d) _LIBRAW_VERSION_MAKE(a, b, c, d)
+diff --git a/src/decoders/load_mfbacks.cpp b/src/decoders/load_mfbacks.cpp
+index 5c2afaf..79f9b82 100644
+--- a/src/decoders/load_mfbacks.cpp
++++ b/src/decoders/load_mfbacks.cpp
+@@ -195,7 +195,50 @@ void LibRaw::phase_one_flat_field(int is_float, int nc)
+   free(mrow);
+ }
+ 
+-int LibRaw::phase_one_correct()
++int LibRaw::phase_one_flat_field_gpu(int is_float, int nc)
++{
++  if (!phase_one_gpu_hooks.flat_field) {
++    phase_one_flat_field(is_float, nc);
++    return 0;
++  }
++  ushort head[8];
++  unsigned wide, high, y, x, c;
++  read_shorts(head, 8);
++  if (head[2] == 0 || head[3] == 0 || head[4] == 0 || head[5] == 0)
++    return 0;
++  wide = head[2] / head[4] + (head[2] % head[4] != 0);
++  high = head[3] / head[5] + (head[3] % head[5] != 0);
++  std::vector<float> values(static_cast<size_t>(nc / 2) * wide * high, 0.0f);
++  for (y = 0; y < high; y++)
++  {
++    checkCancel();
++    for (x = 0; x < wide; x++)
++      for (c = 0; c < (unsigned)nc; c += 2)
++      {
++        const float num = is_float ? getrealf(LIBRAW_EXIFTAG_TYPE_FLOAT)
++                                   : float(get2()) / 32768.f;
++        values[static_cast<size_t>(c / 2) * wide * high + y * wide + x] = num;
++      }
++  }
++  if (wide < 2 || high < 2)
++    return 0;
++  PhaseOneGpuFlatField field;
++  field.nc = nc;
++  field.origin_x = head[0];
++  field.origin_y = head[1];
++  field.field_width = head[2];
++  field.field_height = head[3];
++  field.tile_w = head[4];
++  field.tile_h = head[5];
++  field.wide = wide;
++  field.high = high;
++  field.values = values.data();
++  return phase_one_gpu_hooks.flat_field(phase_one_gpu_hooks.ctx, *this, field)
++             ? 0
++             : 1;
++}
++
++int LibRaw::phase_one_correct(bool gpu_mode)
+ {
+   unsigned entries, tag, data, col, row, type;
+   INT64 save;
+@@ -212,6 +255,17 @@ int LibRaw::phase_one_correct()
+   ushort *xval[2];
+   int qmult_applied = 0, qlin_applied = 0;
+   std::vector<unsigned> badCols;
++  std::vector<PhaseOneGpuDefect> gpuDefects;
++  auto fix_defects_gpu = [&]() -> bool {
++    if (gpuDefects.empty())
++      return true;
++    const bool ok = phase_one_gpu_hooks.fix_defects &&
++                    phase_one_gpu_hooks.fix_defects(
++                        phase_one_gpu_hooks.ctx, *this, gpuDefects.data(),
++                        unsigned(gpuDefects.size()));
++    gpuDefects.clear();
++    return ok;
++  };
+ 
+   if (!meta_length)
+     return 0;
+@@ -301,6 +355,15 @@ int LibRaw::phase_one_correct()
+             if (row >= raw_height)
+               continue;
+             j = (FC(row - top_margin, col - left_margin) != 1) * 4;
++            if (gpu_mode)
++            {
++              PhaseOneGpuDefect d;
++              d.col = col;
++              d.row = row;
++              d.kind = j ? 1 : 0;
++              gpuDefects.push_back(d);
++              continue;
++            }
+             unsigned count = 0;
+             for (sum = 0, i = j; i < j + 8; i++)
+               sum += p1rawc(row + dir[i][0], col + dir[i][1], count);
+@@ -308,6 +371,8 @@ int LibRaw::phase_one_correct()
+               RAW(row, col) = (sum + (count >> 1)) / count;
+           }
+         }
++        if (gpu_mode && !fix_defects_gpu())
++          return 1;
+       }
+       else if (tag == 0x0419)
+       { /* Polynomial curve - output calibraion */
+@@ -332,25 +397,52 @@ int LibRaw::phase_one_correct()
+           curve[i] = ushort(LIM(num + i, 0, 65535));
+         }
+       apply: /* apply to whole image */
+-        for (row = 0; row < raw_height; row++)
++        if (gpu_mode)
++        {
++          if (!phase_one_gpu_hooks.apply_curve)
++            return 1;
++          if (!phase_one_gpu_hooks.apply_curve(
++                  phase_one_gpu_hooks.ctx, *this, 0, raw_height,
++                  (tag & 1) * ph1.split_col, raw_width))
++            return 1;
++        }
++        else
+         {
+-          checkCancel();
+-          for (col = (tag & 1) * ph1.split_col; col < raw_width; col++)
+-            RAW(row, col) = curve[RAW(row, col)];
++          for (row = 0; row < raw_height; row++)
++          {
++            checkCancel();
++            for (col = (tag & 1) * ph1.split_col; col < raw_width; col++)
++              RAW(row, col) = curve[RAW(row, col)];
++          }
+         }
+       }
+       else if (tag == 0x0401)
+       { /* All-color flat fields - luma calibration*/
+-        phase_one_flat_field(1, 2);
++        if (gpu_mode)
++        {
++          if (phase_one_flat_field_gpu(1, 2) != 0) return 1;
++        }
++        else
++          phase_one_flat_field(1, 2);
+       }
+       else if (tag == 0x0416 || tag == 0x0410)
+       {
+         // 0x410 - luma calibration
+-        phase_one_flat_field(0, 2);
++        if (gpu_mode)
++        {
++          if (phase_one_flat_field_gpu(0, 2) != 0) return 1;
++        }
++        else
++          phase_one_flat_field(0, 2);
+       }
+       else if (tag == 0x040b)
+       { /* Red+blue flat field - croma calibration */
+-        phase_one_flat_field(0, 4);
++        if (gpu_mode)
++        {
++          if (phase_one_flat_field_gpu(0, 4) != 0) return 1;
++        }
++        else
++          phase_one_flat_field(0, 4);
+       }
+       else if (tag == 0x0412)
+       {
+@@ -401,13 +493,27 @@ int LibRaw::phase_one_correct()
+             cf[18] = cx[18] = 65535;
+             cubic_spline(cx, cf, 19);
+ 
+-            for (row = (qr ? ph1.split_row : 0);
+-                 row < unsigned(qr ? raw_height : ph1.split_row); row++)
++            if (gpu_mode)
+             {
+-              checkCancel();
+-              for (col = (qc ? ph1.split_col : 0);
+-                   col < unsigned(qc ? raw_width : ph1.split_col); col++)
+-                RAW(row, col) = curve[RAW(row, col)];
++              if (!phase_one_gpu_hooks.apply_curve ||
++                  !phase_one_gpu_hooks.apply_curve(
++                      phase_one_gpu_hooks.ctx, *this,
++                      qr ? ph1.split_row : 0,
++                      qr ? raw_height : ph1.split_row,
++                      qc ? ph1.split_col : 0,
++                      qc ? raw_width : ph1.split_col))
++                return 1;
++            }
++            else
++            {
++              for (row = (qr ? ph1.split_row : 0);
++                   row < unsigned(qr ? raw_height : ph1.split_row); row++)
++              {
++                checkCancel();
++                for (col = (qc ? ph1.split_col : 0);
++                     col < unsigned(qc ? raw_width : ph1.split_col); col++)
++                  RAW(row, col) = curve[RAW(row, col)];
++              }
+             }
+           }
+         }
+@@ -435,14 +541,34 @@ int LibRaw::phase_one_correct()
+         get4();
+         get4();
+         qmult[1][1] = 1.0f + getrealf(LIBRAW_EXIFTAG_TYPE_FLOAT);
+-        for (row = 0; row < raw_height; row++)
++        if (gpu_mode)
+         {
+-          checkCancel();
+-          for (col = 0; col < raw_width; col++)
++          for (int qr = 0; qr < 2; ++qr)
++            for (int qc = 0; qc < 2; ++qc)
++            {
++              for (i = 0; i < 0x10000; ++i)
++                curve[i] = ushort(LIM(int(qmult[qr][qc] * i), 0, 65535));
++              if (!phase_one_gpu_hooks.apply_curve ||
++                  !phase_one_gpu_hooks.apply_curve(
++                      phase_one_gpu_hooks.ctx, *this,
++                      qr ? ph1.split_row : 0,
++                      qr ? raw_height : ph1.split_row,
++                      qc ? ph1.split_col : 0,
++                      qc ? raw_width : ph1.split_col))
++                return 1;
++            }
++        }
++        else
++        {
++          for (row = 0; row < raw_height; row++)
+           {
+-            i = int(qmult[row >= (unsigned)ph1.split_row][col >= (unsigned)ph1.split_col] *
+-                RAW(row, col));
+-            RAW(row, col) = LIM(i, 0, 65535);
++            checkCancel();
++            for (col = 0; col < raw_width; col++)
++            {
++              i = int(qmult[row >= (unsigned)ph1.split_row][col >= (unsigned)ph1.split_col] *
++                  RAW(row, col));
++              RAW(row, col) = LIM(i, 0, 65535);
++            }
+           }
+         }
+         qmult_applied = 1;
+@@ -471,13 +597,27 @@ int LibRaw::phase_one_correct()
+             cx[0] = cf[0] = 0;
+             cx[8] = cf[8] = 65535;
+             cubic_spline(cx, cf, 9);
+-            for (row = (qr ? ph1.split_row : 0);
+-                 row < unsigned(qr ? raw_height : ph1.split_row); row++)
++            if (gpu_mode)
+             {
+-              checkCancel();
+-              for (col = (qc ? ph1.split_col : 0);
+-                   col < unsigned(qc ? raw_width : ph1.split_col); col++)
+-                RAW(row, col) = curve[RAW(row, col)];
++              if (!phase_one_gpu_hooks.apply_curve ||
++                  !phase_one_gpu_hooks.apply_curve(
++                      phase_one_gpu_hooks.ctx, *this,
++                      qr ? ph1.split_row : 0,
++                      qr ? raw_height : ph1.split_row,
++                      qc ? ph1.split_col : 0,
++                      qc ? raw_width : ph1.split_col))
++                return 1;
++            }
++            else
++            {
++              for (row = (qr ? ph1.split_row : 0);
++                   row < unsigned(qr ? raw_height : ph1.split_row); row++)
++              {
++                checkCancel();
++                for (col = (qc ? ph1.split_col : 0);
++                     col < unsigned(qc ? raw_width : ph1.split_col); col++)
++                  RAW(row, col) = curve[RAW(row, col)];
++              }
+             }
+           }
+         }
+@@ -493,14 +633,25 @@ int LibRaw::phase_one_correct()
+       for (i = 0; i < (int)badCols.size(); ++i)
+       {
+         bool nextIsolated = i == ((int)(badCols.size()-1)) || badCols[i+1]>badCols[i]+4;
+-        for (row = 0; row < raw_height; ++row)
++        if (gpu_mode)
++        {
++          PhaseOneGpuDefect d;
++          d.col = badCols[i];
++          d.kind = prevIsolated && nextIsolated ? 2 : 3;
++          gpuDefects.push_back(d);
++        }
++        else for (row = 0; row < raw_height; ++row)
+           if (prevIsolated && nextIsolated)
+             phase_one_fix_pixel_grad(row,badCols[i]);
+           else
+             phase_one_fix_col_pixel_avg(row,badCols[i]);
+         prevIsolated = nextIsolated;
+       }
++      if (gpu_mode && !fix_defects_gpu())
++        return 1;
+     }
++    if (gpu_mode && off_412)
++      return 1;
+     if (off_412)
+     {
+       fseek(ifp, off_412, SEEK_SET);
+diff --git a/src/utils/phaseone_processing.cpp b/src/utils/phaseone_processing.cpp
+index 370d755..45a7d10 100644
+--- a/src/utils/phaseone_processing.cpp
++++ b/src/utils/phaseone_processing.cpp
+@@ -37,6 +37,42 @@ void LibRaw::phase_one_free_tempbuffer()
+ 		imgdata.rawdata.raw_alloc = 0;
+ }
+ 
++int LibRaw::phase_one_load_black_gpu()
++{
++  const auto &p1 = imgdata.color.phase_one_data;
++  if (!p1.black_col && !p1.black_row)
++    return 0;
++  if (imgdata.rawdata.ph1_cblack && imgdata.rawdata.ph1_rblack)
++    return 0;
++  free(imgdata.rawdata.ph1_cblack);
++  free(imgdata.rawdata.ph1_rblack);
++  imgdata.rawdata.ph1_cblack =
++      (short(*)[2])calloc(imgdata.sizes.raw_height * 2, sizeof(ushort));
++  imgdata.rawdata.ph1_rblack =
++      (short(*)[2])calloc(imgdata.sizes.raw_width * 2, sizeof(ushort));
++  if (!imgdata.rawdata.ph1_cblack || !imgdata.rawdata.ph1_rblack)
++  {
++    free(imgdata.rawdata.ph1_cblack);
++    free(imgdata.rawdata.ph1_rblack);
++    imgdata.rawdata.ph1_cblack = NULL;
++    imgdata.rawdata.ph1_rblack = NULL;
++    return 1;
++  }
++  if (p1.black_col)
++  {
++    libraw_internal_data.internal_data.input->seek(p1.black_col, SEEK_SET);
++    read_shorts((ushort *)imgdata.rawdata.ph1_cblack[0],
++                imgdata.sizes.raw_height * 2);
++  }
++  if (p1.black_row)
++  {
++    libraw_internal_data.internal_data.input->seek(p1.black_row, SEEK_SET);
++    read_shorts((ushort *)imgdata.rawdata.ph1_rblack[0],
++                imgdata.sizes.raw_width * 2);
++  }
++  return 0;
++}
++
+ int LibRaw::phase_one_subtract_black(ushort *src, ushort *dest)
+ {
+ 

@@ -1,0 +1,18 @@
+Modification of LibRaw by LapseOne (https://github.com/LapseOne/libraw-patches),
+licensed under LGPL-2.1 or CDDL-1.0, the same as LibRaw.
+
+Nikon E5000/E5700 (makernote length 1280): the file has no white balance, so leave cam_mul at 0 (missing) instead of 1.
+
+diff --git a/src/metadata/nikon.cpp b/src/metadata/nikon.cpp
+index c681525..712f905 100644
+--- a/src/metadata/nikon.cpp
++++ b/src/metadata/nikon.cpp
+@@ -393,7 +393,7 @@ uchar *cj_block, *ck_block;
+         }
+         else if (len == 1280)
+         { // E5000, E5700
+-          cam_mul[0] = cam_mul[1] = cam_mul[2] = cam_mul[3] = 1.0;
++          cam_mul[0] = cam_mul[1] = cam_mul[2] = cam_mul[3] = 0.0;
+         }
+         else
+         {
