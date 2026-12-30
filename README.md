@@ -1,8 +1,11 @@
 # libraw-patches
 
-Local modifications to [LibRaw](https://www.libraw.org), maintained by LapseOne.
+Modifications of [LibRaw](https://www.libraw.org), maintained by LapseOne.
 
-Changes are distributed as patch files so the official LibRaw source tree stays pristine; patches are applied at build time only.
+* `patches/` - our changes to the LibRaw library itself, as patch files. The official source tree stays pristine; patches are applied at build time only. LGPL-2.1 or CDDL-1.0.
+* `derived/` - source files of our own library that are derived from LibRaw. CDDL-1.0 only. See the README in each version directory.
+
+The patches of the current version (below) and the files in `derived/` are byte-identical to the ones we build from. The patches in `patches/0.22.2/` are an earlier set, published with comments removed; the notes below say which of them we do not use.
 
 ## Current version: `patches/0.22.90.20261224/`
 
@@ -10,7 +13,7 @@ Changes are distributed as patch files so the official LibRaw source tree stays 
 |---|---|
 | Upstream repository | https://github.com/LibRaw/LibRaw |
 | Upstream commit | `a8f6488f4403ea3bd8d7ec6b16e904b2e82b89b3` (2026-12-24, `master`, 0.23.0-Snapshot202611 line) |
-| Reported version | `0.23.0-Snapshot202611-a8f6488f-p01d449` |
+| Reported version | `0.23.0-Snapshot202611-a8f6488f-p2d2a9f` |
 
 `0.22.90.20261224` is only our directory name for this upstream commit; it is not an official LibRaw version number. The same patches are used for the Windows and macOS builds.
 
@@ -71,11 +74,11 @@ Not carried over to the current version: Panasonic C8 multi-segment support, the
 
 ## License
 
-LibRaw is dual-licensed under **LGPL-2.1** or **CDDL-1.0** (at your option). In accordance with LibRaw's license statement, the modifications in this repository are also offered under both licenses: **LGPL-2.1 and CDDL-1.0**. See the license texts in the upstream source tree (`LICENSE.LGPL`, `LICENSE.CDDL`, `COPYRIGHT`).
+LibRaw is dual-licensed under **LGPL-2.1** or **CDDL-1.0** (at your option). In accordance with LibRaw's license statement, the patches in `patches/` are also offered under both licenses: **LGPL-2.1 and CDDL-1.0**. The files in `derived/` are offered under the **CDDL-1.0 only**. The full texts are in [`LICENSE.LGPL`](LICENSE.LGPL) and [`LICENSE.CDDL`](LICENSE.CDDL), copied unchanged from LibRaw; its copyright notice is in `COPYRIGHT` in the upstream source tree.
 
 When distributing binaries built with these patches, provide a link to this repository and to the official upstream source of the matching version (above) so that recipients can obtain the corresponding source of the modified library.
 
 ## Status
 
 - Not merged upstream.
-- Applied at build time only; the official LibRaw source tree is never modified in place.
+- Patches are applied at build time only; the official LibRaw source tree is never modified in place.

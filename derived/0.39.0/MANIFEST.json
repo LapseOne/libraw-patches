@@ -1,0 +1,27 @@
+{
+ "library": "lapseone_raw_gpu",
+ "library_version": "0.39.0",
+ "license": "CDDL-1.0",
+ "libraw_repository": "https://github.com/LibRaw/LibRaw",
+ "libraw_commit": "a8f6488f4403ea3bd8d7ec6b16e904b2e82b89b3",
+ "files": {
+  "exposure_curve.inc": {
+   "sha256": "0dea1fe2aee7ff307778541ebe5fa034f3826c1f6abb1ea59feaabef48eeb0b2",
+   "bytes": 2049,
+   "libraw_file": "src/postprocessing/postprocessing_utils.cpp",
+   "libraw_functions": "LibRaw::exp_bef"
+  },
+  "phase_one_column.inc": {
+   "sha256": "496b503b148e89eea6e8a4a12e4cfc1007f063294ea6fa66e4e7258e389f7490",
+   "bytes": 2800,
+   "libraw_file": "src/decoders/load_mfbacks.cpp",
+   "libraw_functions": "LibRaw::phase_one_fix_col_pixel_avg, LibRaw::phase_one_fix_pixel_grad"
+  },
+  "phase_one_offsets.inc": {
+   "sha256": "1634d763f257b102549e026db234b57ebff5dada8cd967ed6a0ae20be250d644",
+   "bytes": 2829,
+   "libraw_file": "src/decoders/load_mfbacks.cpp",
+   "libraw_functions": "the tables of LibRaw::phase_one_fix_col_pixel_avg and LibRaw::phase_one_fix_pixel_grad"
+  }
+ }
+}

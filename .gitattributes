@@ -1,2 +1,4 @@
 *.patch text eol=lf
 *.md text eol=lf
+derived/** text eol=lf
+LICENSE.* text eol=lf
